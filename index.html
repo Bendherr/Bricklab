@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mon vrac Lego</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;padding:16px;background:#fff;color:#111;max-width:520px;margin-inline:auto}
+.big{display:block;width:100%;box-sizing:border-box;padding:18px;font-size:18px;text-align:center;border:0;border-radius:12px;background:#ffd500;color:#111;font-weight:700}
+.row{display:flex;gap:12px;align-items:center;border:1px solid #ccc;border-radius:12px;padding:10px;margin-top:10px}
+.row img{width:64px;height:64px;object-fit:contain}
+.row div{flex:1}
+button{padding:10px 14px;border-radius:8px;border:1px solid #999;background:#f4f4f4;color:#111;font-size:16px}
+small{color:#555}
+</style>
+</head>
+<body>
+<h1>Mon vrac Lego</h1>
+<label class="big">📷 Photographier une pièce
+<input id="photo" type="file" accept="image/*" capture="environment" hidden></label>
+<p id="status"></p>
+<div id="results"></div>
+<h2>Inventaire (<span id="total">0</span>)</h2>
+<div id="inventory"></div>
+<p><small>Reconnaissance : Brickognize. Inventaire enregistré sur ce téléphone uniquement.</small></p>
+<script>
+const $ = id => document.getElementById(id);
+let inv = {};
+try { inv = JSON.parse(localStorage.getItem('vrac') || '{}'); } catch (e) {}
+
+function save() {
+  try { localStorage.setItem('vrac', JSON.stringify(inv)); }
+  catch (e) { $('status').textContent = "Impossible d'enregistrer sur ce téléphone."; }
+  draw();
+}
+
+function row(part, text, buttons) {
+  const el = document.createElement('div'); el.className = 'row';
+  const img = document.createElement('img'); img.src = part.img || ''; img.alt = '';
+  const info = document.createElement('div'); info.textContent = part.name;
+  const sub = document.createElement('small'); sub.textContent = ' ' + text; info.append(sub);
+  el.append(img, info);
+  for (const [label, action] of buttons) {
+    const b = document.createElement('button'); b.textContent = label; b.onclick = action; el.append(b);
+  }
+  return el;
+}
+
+function add(part, n) {
+  const item = inv[part.id] || { ...part, qty: 0 };
+  item.qty += n;
+  if (item.qty <= 0) delete inv[part.id]; else inv[part.id] = item;
+  save();
+}
+
+function draw() {
+  const items = Object.values(inv);
+  $('total').textContent = items.reduce((s, i) => s + i.qty, 0);
+  $('inventory').replaceChildren(...items.map(i =>
+    row(i, `n° ${i.id} × ${i.qty}`, [['−', () => add(i, -1)], ['+1', () => add(i, 1)]])));
+}
+
+async function shrink(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 1024 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = bmp.width * k; c.height = bmp.height * k;
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.9));
+}
+
+$('photo').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  $('results').replaceChildren();
+  $('status').textContent = 'Analyse…';
+  try {
+    const form = new FormData();
+    form.append('query_image', await shrink(file), 'piece.jpg');
+    const res = await fetch('https://api.brickognize.com/predict/parts/', { method: 'POST', body: form });
+    if (!res.ok) throw new Error('erreur ' + res.status);
+    const items = ((await res.json()).items || []).slice(0, 3);
+    $('status').textContent = items.length ? 'Laquelle est la bonne ?' : 'Rien reconnu, réessaie sur un fond uni.';
+    $('results').replaceChildren(...items.map(it => {
+      const part = { id: it.id, name: it.name, img: it.img_url };
+      return row(part, `n° ${it.id} · ${Math.round(it.score * 100)} %`, [['✓', () => {
+        add(part, 1);
+        $('results').replaceChildren();
+        $('status').textContent = 'Ajoutée. Pièce suivante !';
+      }]]);
+    }));
+  } catch (err) {
+    $('status').textContent = 'Échec : ' + err.message;
+  }
+};
+draw();
+</script>
+</body>
+</html>
