@@ -19,6 +19,7 @@ section{display:none}section.on{display:block}
 .card img{width:72px;height:72px;object-fit:contain;flex:none}
 .card>div{flex:1;min-width:0}
 .card select{width:100%;margin-top:4px;padding:6px}
+.card img.mini{width:40px;height:40px;vertical-align:middle;margin-right:6px}
 .card.doubt{border:3px solid #fe8a18}
 .sw{display:inline-block;width:14px;height:14px;border:1px solid #666;border-radius:3px;vertical-align:middle;margin-right:4px}
 canvas.draw{touch-action:none;outline:3px dashed #e6007e}
@@ -53,6 +54,7 @@ input[type=range]{width:100%;padding:0}
 
 <section id="inv">
 <input id="filter" type="search" placeholder="Chercher (nom ou numéro)" style="width:100%">
+<p id="saved" role="status"></p>
 <div id="list"></div>
 <button class="main" id="csv">Exporter pour Rebrickable (CSV)</button>
 <button class="main" id="backup">Sauvegarder l'inventaire</button>
@@ -305,6 +307,12 @@ function reviewCard(f) {
   const ref = el('img', { src: f.items[f.pick]?.img_url || '', alt: 'Proposition' });
   const body = el('div');
   const card = el('div', { className: 'card' }, img, ref, body);
+  const show = () => {
+    const it = f.items[f.pick];
+    ref.src = it?.img_url || '';
+    ref.dataset.k = '';
+    if (it) colorImg(ref, it.id, f.color);
+  };
   const mark = () => {
     const doubt = !f.checked && (!f.items.length || (f.items[f.pick] && f.items[f.pick].score < .7));
     card.classList.toggle('doubt', !!doubt);
@@ -314,8 +322,8 @@ function reviewCard(f) {
       ...f.items.map((it, i) => el('option', { value: i }, `${Math.round(it.score * 100)} % · ${it.name} (${it.id})`)),
       el('option', { value: -1 }, 'Ignorer cette pièce'));
     s.value = f.pick;
-    s.onchange = () => { f.pick = +s.value; f.checked = true; ref.src = f.items[f.pick]?.img_url || ''; mark(); keep(); };
-    body.append(s, colorSelect(f.color, v => { f.color = v; keep(); }));
+    s.onchange = () => { f.pick = +s.value; f.checked = true; show(); mark(); keep(); };
+    body.append(s, colorSelect(f.color, v => { f.color = v; show(); keep(); }));
   } else {
     const num = el('input', { placeholder: 'Numéro gravé sur la pièce', ariaLabel: 'Numéro de pièce', style: 'width:100%' });
     const ok = el('button', { onclick: () => {
@@ -327,6 +335,7 @@ function reviewCard(f) {
     body.append(f.error || 'Non reconnue', num, ok);
   }
   mark();
+  show();
   return card;
 }
 
@@ -375,7 +384,9 @@ $('addAll').onclick = () => {
   if (!save()) return;
   localStorage.removeItem('bricklab-pending');
   found = []; boxes = []; $('review').replaceChildren(); $('addAll').hidden = true; $('prep').hidden = true;
-  $('status').textContent = n + ' pièce(s) ajoutée(s). Photo suivante !';
+  const since = count() - (load('bricklab-backup', null)?.n || 0);
+  $('status').textContent = n + ' pièce(s) ajoutée(s). Photo suivante !' +
+    (since >= 100 ? ` Pense à sauvegarder (${since} pièces depuis la dernière fois), dans Inventaire.` : '');
 };
 
 /* ---------- Inventaire ---------- */
@@ -389,7 +400,9 @@ function drawInventory() {
     const sw = el('span', { className: 'sw' }); sw.style.background = '#' + color(i.color)[2];
     const btn = (label, n) => el('button', { onclick: () => { add(i, i.color, n); save(); } }, label);
     const recolor = colorSelect(i.color, v => { delete inv[i.id + '|' + i.color]; add(i, v, i.qty); save(); });
-    return el('div', { className: 'card' }, el('img', { src: i.img || '', alt: '', loading: 'lazy' }),
+    const pic = el('img', { src: i.img || '', alt: '', loading: 'lazy' });
+    colorImg(pic, i.id, i.color);
+    return el('div', { className: 'card' }, pic,
       el('div', {}, i.name, el('br'), el('small', {}, sw, `n° ${i.id} × ${i.qty}`), recolor), btn('−', -1), btn('+', 1));
   }));
   if (!every.length) $('list').append(el('p', {}, 'Inventaire vide. Commence par scanner des pièces.'));
@@ -404,7 +417,17 @@ function download(name, text, type) {
 }
 $('csv').onclick = () => download('bricklab.csv',
   'Part,Color,Quantity\n' + Object.values(inv).map(i => `${rbCache[i.id] || i.id},${i.color},${i.qty}`).join('\n'), 'text/csv');
-$('backup').onclick = () => download('bricklab-sauvegarde.json', JSON.stringify(inv), 'application/json');
+const count = () => Object.values(inv).reduce((s, i) => s + i.qty, 0);
+function backupInfo() {
+  const last = load('bricklab-backup', null);
+  $('saved').textContent = last ? `Dernière sauvegarde : ${last.date} (${last.n} pièces).` : 'Aucune sauvegarde pour le moment.';
+}
+$('backup').onclick = () => {
+  const day = new Date().toLocaleDateString('fr-CA');
+  download(`bricklab-sauvegarde-${day}.json`, JSON.stringify(inv), 'application/json');
+  store('bricklab-backup', { date: new Date().toLocaleDateString('fr-FR'), n: count() });
+  backupInfo();
+};
 $('restore').onchange = async e => {
   try {
     const data = JSON.parse(await e.target.files[0].text());
@@ -423,14 +446,33 @@ async function rb(path, params = {}) {
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   url.searchParams.set('key', $('key').value.trim());
   for (let t = 0; ; t++) {
-    await sleep(Math.max(0, lastCall + 1100 - Date.now()));
-    lastCall = Date.now();
+    lastCall = Math.max(Date.now(), lastCall + 1100); // réserve un créneau
+    await sleep(lastCall - Date.now());
     const res = await fetch(url);
     if (res.ok) return res.json();
     if (res.status === 404) return { results: [] };
     if (res.status === 429 && t < 3) { await sleep(10000); continue; }
     throw new Error(res.status === 401 || res.status === 403 ? 'clé Rebrickable refusée' : 'erreur Rebrickable ' + res.status);
   }
+}
+
+// Images du catalogue dans la couleur choisie (il faut la clé Rebrickable)
+let imgCache = load('bricklab-img', {}), imgQueue = Promise.resolve();
+function colorImg(img, id, colorId) {
+  const k = id + '|' + colorId;
+  img.dataset.k = k;
+  if (imgCache[k]) { img.src = imgCache[k]; return; }
+  if (!$('key').value.trim() || k in imgCache) return;
+  imgQueue = imgQueue.then(async () => {
+    if (img.dataset.k !== k) return;
+    if (!(k in imgCache)) {
+      await mapParts([id], () => {});
+      const res = await rb(`parts/${encodeURIComponent(rbCache[id])}/colors/${colorId}/`);
+      imgCache[k] = res.part_img_url || '';
+      try { localStorage.setItem('bricklab-img', JSON.stringify(imgCache)); } catch (e) {}
+    }
+    if (imgCache[k] && img.dataset.k === k) img.src = imgCache[k];
+  }).catch(() => {}); // en cas d'échec, l'image d'origine reste
 }
 
 async function all(path) {
@@ -465,7 +507,7 @@ function compare(parts, anyColor) {
     const n = Math.min(line.quantity, exact[k] || 0);
     if (n) { exact[k] -= n; byPart[p] -= n; }
     total += line.quantity; have += n;
-    if (n < line.quantity) rest.push({ p, name: line.part.name, color: line.color.name, qty: line.quantity - n });
+    if (n < line.quantity) rest.push({ p, img: line.part.part_img_url, name: line.part.name, color: line.color.name, qty: line.quantity - n });
   }
   const missing = [];
   for (const m of rest) {
@@ -491,7 +533,7 @@ function setCard({ set, res }) {
   const num = set.set_num.replace(/-1$/, '');
   const link = (href, text) => el('a', { href, target: '_blank', rel: 'noopener' }, text);
   const details = el('details', {}, el('summary', {}, `${res.total - res.have} pièce(s) manquante(s)`),
-    el('ul', {}, ...res.missing.map(m => el('li', {}, `${m.qty} × ${m.name} (${m.color}, n° ${m.p})`))));
+    el('ul', {}, ...res.missing.map(m => el('li', {}, el('img', { src: m.img || '', alt: '', loading: 'lazy', className: 'mini' }), `${m.qty} × ${m.name} (${m.color}, n° ${m.p})`))));
   return el('div', { className: 'card' }, el('img', { src: set.set_img_url || '', alt: '', loading: 'lazy' }),
     el('div', {}, el('b', {}, `${Math.floor(res.ratio * 100)} % · ${set.name}`), el('br'),
       el('small', {}, `Set ${num} · ${set.year} · ${res.total} pièces`), el('br'),
@@ -536,6 +578,10 @@ $('search').onclick = async () => {
 };
 
 $('key').value = load('bricklab-key', '');
+$('key').onchange = () => { store('bricklab-key', $('key').value.trim()); drawInventory(); };
+// Demande à Android de ne pas purger les données du site pour libérer de la place
+navigator.storage?.persist?.().catch(() => {});
+backupInfo();
 drawInventory();
 found = load('bricklab-pending', []);
 $('review').replaceChildren(...found.map(reviewCard));
