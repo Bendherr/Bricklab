@@ -21,6 +21,7 @@ section{display:none}section.on{display:block}
 .card select{width:100%;margin-top:4px;padding:6px}
 .card.doubt{border:3px solid #fe8a18}
 .sw{display:inline-block;width:14px;height:14px;border:1px solid #666;border-radius:3px;vertical-align:middle;margin-right:4px}
+canvas.draw{touch-action:none;outline:3px dashed #e6007e}
 canvas{width:100%;border-radius:8px;touch-action:manipulation}
 small,.help{color:#555}
 input[type=range]{width:100%;padding:0}
@@ -41,7 +42,8 @@ input[type=range]{width:100%;padding:0}
 <div id="prep" hidden>
 <canvas id="preview"></canvas>
 <label>Sensibilité de détection<input id="sens" type="range" min="15" max="110" value="80"></label>
-<p class="help">Touche un cadre pour l'ignorer.</p>
+<p class="help">Touche un cadre pour l'ignorer. Plusieurs pièces dans un cadre ? Active le dessin et entoure chaque pièce avec le doigt.</p>
+<button id="drawMode" aria-pressed="false">✏️ Dessiner des cadres</button>
 <button class="main" id="analyse">Identifier</button>
 </div>
 <p id="status" role="status"></p>
@@ -65,6 +67,7 @@ input[type=range]{width:100%;padding:0}
 <p><label><input id="anyColor" type="checkbox" checked> Accepter d'autres couleurs</label></p>
 <button class="main" id="search">Chercher des constructions</button>
 <p id="searchStatus" role="status"></p>
+<label>Trier par <select id="sort"><option value="ratio">Pourcentage possédé</option><option value="missing">Moins de pièces manquantes</option><option value="big">Les plus grands</option><option value="small">Les plus petits</option><option value="recent">Les plus récents</option></select></label>
 <div id="sets"></div>
 </section>
 
@@ -103,7 +106,7 @@ function tab(name) {
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => tab(b.dataset.tab));
 
 /* ---------- Détection des pièces ---------- */
-let photo, boxes = [], found = [];
+let photo, shot, boxes = [], found = [];
 
 async function openPhoto(e) {
   const file = e.target.files[0];
@@ -154,15 +157,15 @@ function detect() {
     const i = (y * w + x) * 4, b = bgAt(x, y);
     if (Math.hypot(px[i] - b[0], px[i + 1] - b[1], px[i + 2] - b[2]) > limit) mask[y * w + x] = 1;
   }
-  // Épaissit de 2 px pour recoller les reflets d'une même pièce
+  // Épaissit de 1 px pour recoller les reflets d'une même pièce
   const fat = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (mask[y * w + x])
-    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
       const X = x + dx, Y = y + dy;
       if (X >= 0 && Y >= 0 && X < w && Y < h) fat[Y * w + X] = 1;
     }
 
-  boxes = [];
+  boxes = []; shot = { px, w, k, bgAt, limit };
   const seen = new Uint8Array(w * h), overall = [0, 1, 2].map(c => median(grid.map(g => g[c])));
   for (let s = 0; s < w * h; s++) {
     if (!fat[s] || seen[s]) continue;
@@ -180,6 +183,7 @@ function detect() {
         if (q >= 0 && q < w * h && fat[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
     }
     if (area < w * h * .0004 || area > w * h * .4) continue;
+    shot.overall = overall;
     boxes.push({ x: x0 / k, y: y0 / k, w: (x1 - x0 + 1) / k, h: (y1 - y0 + 1) / k, on: true, color: guessColor(ch.map(median), overall) });
   }
   boxes.sort((a, b) => a.y - b.y || a.x - b.x);
@@ -216,10 +220,54 @@ function drawBoxes() {
   $('analyse').disabled = !n;
 }
 
+// Toucher un cadre l'ignore ; en mode dessin, glisser le doigt en crée un
+let drawing = false, from = null;
+const point = e => {
+  const c = $('preview'), r = c.getBoundingClientRect();
+  return [Math.max(0, Math.min(photo.width, (e.clientX - r.left) * photo.width / r.width)),
+    Math.max(0, Math.min(photo.height, (e.clientY - r.top) * photo.height / r.height))];
+};
+const rect = (a, b) => ({ x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), w: Math.abs(a[0] - b[0]), h: Math.abs(a[1] - b[1]) });
+const inside = (b, x, y) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+
+function colorOf(b) {
+  const { px, w, k, bgAt, limit, overall } = shot, all = [[], [], []], piece = [[], [], []];
+  for (let y = Math.floor(b.y * k); y < (b.y + b.h) * k; y++) for (let x = Math.floor(b.x * k); x < (b.x + b.w) * k; x++) {
+    const i = (y * w + x) * 4, bg = bgAt(x, y);
+    const differs = Math.hypot(px[i] - bg[0], px[i + 1] - bg[1], px[i + 2] - bg[2]) > limit;
+    for (let c = 0; c < 3; c++) { all[c].push(px[i + c]); if (differs) piece[c].push(px[i + c]); }
+  }
+  return guessColor((piece[0].length ? piece : all).map(median), overall || bgAt(0, 0));
+}
+
+$('drawMode').onclick = () => {
+  drawing = !drawing;
+  $('preview').classList.toggle('draw', drawing);
+  $('drawMode').setAttribute('aria-pressed', drawing);
+  $('drawMode').textContent = drawing ? '✅ Terminer le dessin' : '✏️ Dessiner des cadres';
+};
+$('preview').onpointerdown = e => { if (drawing) { from = point(e); e.target.setPointerCapture(e.pointerId); } };
+$('preview').onpointermove = e => {
+  if (!from) return;
+  drawBoxes();
+  const b = rect(from, point(e));
+  $('preview').getContext('2d').strokeRect(b.x, b.y, b.w, b.h);
+};
+$('preview').onpointercancel = () => { from = null; drawBoxes(); };
+$('preview').onpointerup = e => {
+  if (!from) return;
+  const b = rect(from, point(e));
+  from = null;
+  if (Math.min(b.w, b.h) < photo.width * .02) return drawBoxes();
+  // Le cadre détecté que celui-ci remplace est désactivé
+  for (const o of boxes) if (!o.manual && (inside(o, b.x + b.w / 2, b.y + b.h / 2) || inside(b, o.x + o.w / 2, o.y + o.h / 2))) o.on = false;
+  boxes.push({ ...b, on: true, manual: true, color: colorOf(b) });
+  drawBoxes();
+};
 $('preview').onclick = e => {
-  const r = e.target.getBoundingClientRect();
-  const x = (e.clientX - r.left) * photo.width / r.width, y = (e.clientY - r.top) * photo.height / r.height;
-  const hit = boxes.filter(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h).sort((a, b) => a.w * a.h - b.w * b.h)[0];
+  if (drawing) return;
+  const [x, y] = point(e);
+  const hit = boxes.filter(b => inside(b, x, y)).sort((a, b) => a.w * a.h - b.w * b.h)[0];
   if (hit) { hit.on = !hit.on; drawBoxes(); }
 };
 
@@ -428,6 +476,17 @@ function compare(parts, anyColor) {
   return { total, have, ratio: total ? have / total : 0, missing };
 }
 
+const SORTS = {
+  ratio: (a, b) => b.res.ratio - a.res.ratio,
+  missing: (a, b) => (a.res.total - a.res.have) - (b.res.total - b.res.have) || b.res.total - a.res.total,
+  big: (a, b) => b.res.total - a.res.total || b.res.ratio - a.res.ratio,
+  small: (a, b) => a.res.total - b.res.total || b.res.ratio - a.res.ratio,
+  recent: (a, b) => b.set.year - a.set.year || b.res.ratio - a.res.ratio
+};
+let results = [];
+function showSets() { $('sets').replaceChildren(...[...results].sort(SORTS[$('sort').value]).map(setCard)); }
+$('sort').onchange = showSets;
+
 function setCard({ set, res }) {
   const num = set.set_num.replace(/-1$/, '');
   const link = (href, text) => el('a', { href, target: '_blank', rel: 'noopener' }, text);
@@ -462,14 +521,13 @@ $('search').onclick = async () => {
         (cand[set.set_num] ||= { set, hits: 0 }).hits++;
     }
     const best = Object.values(cand).sort((a, b) => b.hits / Math.sqrt(b.set.num_parts) - a.hits / Math.sqrt(a.set.num_parts)).slice(0, 40);
-    const results = [];
+    results = [];
     for (let i = 0; i < best.length; i++) {
       say(`Comparaison ${i + 1} / ${best.length}…`);
       const res = compare(await all(`sets/${encodeURIComponent(best[i].set.set_num)}/parts/`), $('anyColor').checked);
       if (res.total) results.push({ set: best[i].set, res });
-      results.sort((a, b) => b.res.ratio - a.res.ratio);
-      $('sets').replaceChildren(...results.slice(0, 20).map(setCard));
-      try { localStorage.setItem('bricklab-sets', JSON.stringify(results.slice(0, 20))); } catch (e) {}
+      showSets();
+      try { localStorage.setItem('bricklab-sets', JSON.stringify(results)); } catch (e) {}
     }
     say(results.length ? 'Terminé.' : 'Aucun set trouvé. Scanne plus de pièces ou augmente la taille.');
   } catch (err) { say('Échec : ' + err.message); }
@@ -482,9 +540,9 @@ drawInventory();
 found = load('bricklab-pending', []);
 $('review').replaceChildren(...found.map(reviewCard));
 $('addAll').hidden = !found.some(f => f.items.length);
-const lastSets = load('bricklab-sets', []);
-$('sets').replaceChildren(...lastSets.map(setCard));
-if (lastSets.length) $('searchStatus').textContent = 'Résultats de ta dernière recherche.';
+results = load('bricklab-sets', []);
+showSets();
+if (results.length) $('searchStatus').textContent = 'Résultats de ta dernière recherche.';
 tab('scan');
 </script>
 </body>
