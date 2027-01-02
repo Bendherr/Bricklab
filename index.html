@@ -19,6 +19,7 @@ section{display:none}section.on{display:block}
 .card img{width:72px;height:72px;object-fit:contain;flex:none}
 .card>div{flex:1;min-width:0}
 .card select{width:100%;margin-top:4px;padding:6px}
+.card.doubt{border:3px solid #fe8a18}
 .sw{display:inline-block;width:14px;height:14px;border:1px solid #666;border-radius:3px;vertical-align:middle;margin-right:4px}
 canvas{width:100%;border-radius:8px;touch-action:manipulation}
 small,.help{color:#555}
@@ -49,6 +50,7 @@ input[type=range]{width:100%;padding:0}
 </section>
 
 <section id="inv">
+<input id="filter" type="search" placeholder="Chercher (nom ou numéro)" style="width:100%">
 <div id="list"></div>
 <button class="main" id="csv">Exporter pour Rebrickable (CSV)</button>
 <button class="main" id="backup">Sauvegarder l'inventaire</button>
@@ -89,6 +91,11 @@ function el(tag, props = {}, ...kids) {
   return e;
 }
 
+// Garde l'écran allumé pendant les longs traitements
+async function awake() {
+  try { return await navigator.wakeLock.request('screen'); } catch (e) { return null; }
+}
+
 function tab(name) {
   document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === name));
   document.querySelectorAll('nav button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === name));
@@ -107,7 +114,7 @@ async function openPhoto(e) {
   const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
   photo = el('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
   photo.getContext('2d').drawImage(bmp, 0, 0, photo.width, photo.height);
-  found = []; $('review').replaceChildren(); $('addAll').hidden = true;
+  found = []; keep(); $('review').replaceChildren(); $('addAll').hidden = true;
   $('prep').hidden = false;
   detect();
 }
@@ -249,15 +256,35 @@ function reviewCard(f) {
   const img = el('img', { src: f.crop, alt: 'Ta pièce' });
   const ref = el('img', { src: f.items[f.pick]?.img_url || '', alt: 'Proposition' });
   const body = el('div');
+  const card = el('div', { className: 'card' }, img, ref, body);
+  const mark = () => {
+    const doubt = !f.checked && (!f.items.length || (f.items[f.pick] && f.items[f.pick].score < .7));
+    card.classList.toggle('doubt', !!doubt);
+  };
   if (f.items.length) {
     const s = el('select', { ariaLabel: 'Pièce' },
       ...f.items.map((it, i) => el('option', { value: i }, `${Math.round(it.score * 100)} % · ${it.name} (${it.id})`)),
       el('option', { value: -1 }, 'Ignorer cette pièce'));
     s.value = f.pick;
-    s.onchange = () => { f.pick = +s.value; ref.src = f.items[f.pick]?.img_url || ''; };
-    body.append(s, colorSelect(f.color, v => f.color = v));
-  } else body.append(f.error || 'Non reconnue');
-  return el('div', { className: 'card' }, img, ref, body);
+    s.onchange = () => { f.pick = +s.value; f.checked = true; ref.src = f.items[f.pick]?.img_url || ''; mark(); keep(); };
+    body.append(s, colorSelect(f.color, v => { f.color = v; keep(); }));
+  } else {
+    const num = el('input', { placeholder: 'Numéro gravé sur la pièce', ariaLabel: 'Numéro de pièce', style: 'width:100%' });
+    const ok = el('button', { onclick: () => {
+      const id = num.value.trim().toLowerCase();
+      if (!id) return;
+      f.items = [{ id, name: 'Pièce ' + id, img_url: '', score: 1 }]; f.pick = 0; f.checked = true;
+      keep(); card.replaceWith(reviewCard(f)); $('addAll').hidden = false;
+    } }, 'Valider');
+    body.append(f.error || 'Non reconnue', num, ok);
+  }
+  mark();
+  return card;
+}
+
+// Les résultats pas encore ajoutés survivent à un rechargement de la page
+function keep() {
+  try { localStorage.setItem('bricklab-pending', JSON.stringify(found)); } catch (e) {}
 }
 
 $('analyse').onclick = async () => {
@@ -265,6 +292,7 @@ $('analyse').onclick = async () => {
   buttons.forEach(b => b.disabled = true);
   $('review').replaceChildren(); found = [];
   let failures = 0;
+  const lock = await awake();
   for (let i = 0; i < todo.length; i++) {
     $('status').textContent = `Identification ${i + 1} / ${todo.length}…`;
     const c = crop(todo[i]);
@@ -273,11 +301,13 @@ $('analyse').onclick = async () => {
     catch (err) { f.error = 'Échec : ' + err.message; failures++; }
     found.push(f);
     $('review').append(reviewCard(f));
+    keep();
     if (failures >= 3) break;
     await sleep(350);
   }
+  lock?.release();
   buttons.forEach(b => b.disabled = false);
-  $('status').textContent = failures >= 3 ? 'Arrêt après 3 échecs. Vérifie la connexion.' : 'Vérifie les pièces et les couleurs, puis ajoute.';
+  $('status').textContent = failures >= 3 ? 'Arrêt après 3 échecs. Vérifie la connexion.' : 'Vérifie surtout les cadres orange, puis ajoute.';
   $('addAll').hidden = !found.some(f => f.items.length);
 };
 
@@ -295,6 +325,7 @@ $('addAll').onclick = () => {
     if (it) { add({ id: it.id, name: it.name, img: it.img_url }, f.color, 1); n++; }
   }
   if (!save()) return;
+  localStorage.removeItem('bricklab-pending');
   found = []; boxes = []; $('review').replaceChildren(); $('addAll').hidden = true; $('prep').hidden = true;
   $('status').textContent = n + ' pièce(s) ajoutée(s). Photo suivante !';
 };
@@ -303,8 +334,9 @@ $('addAll').onclick = () => {
 function save() { const ok = store('bricklab', inv); drawInventory(); return ok; }
 
 function drawInventory() {
-  const items = Object.values(inv);
-  $('total').textContent = items.reduce((s, i) => s + i.qty, 0);
+  const every = Object.values(inv), q = $('filter').value.trim().toLowerCase();
+  const items = every.filter(i => (i.name + ' ' + i.id).toLowerCase().includes(q));
+  $('total').textContent = every.reduce((s, i) => s + i.qty, 0);
   $('list').replaceChildren(...items.sort((a, b) => a.name.localeCompare(b.name)).map(i => {
     const sw = el('span', { className: 'sw' }); sw.style.background = '#' + color(i.color)[2];
     const btn = (label, n) => el('button', { onclick: () => { add(i, i.color, n); save(); } }, label);
@@ -312,8 +344,10 @@ function drawInventory() {
     return el('div', { className: 'card' }, el('img', { src: i.img || '', alt: '', loading: 'lazy' }),
       el('div', {}, i.name, el('br'), el('small', {}, sw, `n° ${i.id} × ${i.qty}`), recolor), btn('−', -1), btn('+', 1));
   }));
-  if (!items.length) $('list').append(el('p', {}, 'Inventaire vide. Commence par scanner des pièces.'));
+  if (!every.length) $('list').append(el('p', {}, 'Inventaire vide. Commence par scanner des pièces.'));
 }
+
+$('filter').oninput = drawInventory;
 
 function download(name, text, type) {
   const a = el('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name });
@@ -413,6 +447,7 @@ $('search').onclick = async () => {
   if (!items.length) return say('Ton inventaire est vide.');
   store('bricklab-key', $('key').value.trim());
   $('search').disabled = true; $('sets').replaceChildren();
+  const lock = await awake();
   try {
     await mapParts([...new Set(items.map(i => i.id))], say);
     // Échantillon réparti sur l'inventaire : les sets qui reviennent souvent sont les candidats
@@ -434,14 +469,22 @@ $('search').onclick = async () => {
       if (res.total) results.push({ set: best[i].set, res });
       results.sort((a, b) => b.res.ratio - a.res.ratio);
       $('sets').replaceChildren(...results.slice(0, 20).map(setCard));
+      try { localStorage.setItem('bricklab-sets', JSON.stringify(results.slice(0, 20))); } catch (e) {}
     }
     say(results.length ? 'Terminé.' : 'Aucun set trouvé. Scanne plus de pièces ou augmente la taille.');
   } catch (err) { say('Échec : ' + err.message); }
+  lock?.release();
   $('search').disabled = false;
 };
 
 $('key').value = load('bricklab-key', '');
 drawInventory();
+found = load('bricklab-pending', []);
+$('review').replaceChildren(...found.map(reviewCard));
+$('addAll').hidden = !found.some(f => f.items.length);
+const lastSets = load('bricklab-sets', []);
+$('sets').replaceChildren(...lastSets.map(setCard));
+if (lastSets.length) $('searchStatus').textContent = 'Résultats de ta dernière recherche.';
 tab('scan');
 </script>
 </body>
