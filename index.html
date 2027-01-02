@@ -3,98 +3,446 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mon vrac Lego</title>
+<title>BrickLab</title>
 <style>
-body{font-family:system-ui,sans-serif;margin:0;padding:16px;background:#fff;color:#111;max-width:520px;margin-inline:auto}
-.big{display:block;width:100%;box-sizing:border-box;padding:18px;font-size:18px;text-align:center;border:0;border-radius:12px;background:#ffd500;color:#111;font-weight:700}
-.row{display:flex;gap:12px;align-items:center;border:1px solid #ccc;border-radius:12px;padding:10px;margin-top:10px}
-.row img{width:64px;height:64px;object-fit:contain}
-.row div{flex:1}
-button{padding:10px 14px;border-radius:8px;border:1px solid #999;background:#f4f4f4;color:#111;font-size:16px}
-small{color:#555}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{font-family:system-ui,sans-serif;margin:0 auto;padding:12px;max-width:560px;background:#fff;color:#111}
+h1{margin:4px 0 12px}
+nav{display:flex;gap:6px;position:sticky;top:0;background:#fff;padding:6px 0;z-index:2}
+nav button{flex:1}
+button,select,input{font:inherit;padding:10px;border-radius:8px;border:1px solid #999;background:#f4f4f4;color:#111;max-width:100%}
+button.main,label.main{display:block;width:100%;text-align:center;background:#ffd500;border:0;border-radius:12px;padding:16px;font-weight:700;margin:8px 0}
+button[aria-current=true]{background:#111;color:#fff}
+section{display:none}section.on{display:block}
+.card{display:flex;gap:10px;border:1px solid #ccc;border-radius:12px;padding:8px;margin-top:8px;align-items:center}
+.card img{width:72px;height:72px;object-fit:contain;flex:none}
+.card>div{flex:1;min-width:0}
+.card select{width:100%;margin-top:4px;padding:6px}
+.sw{display:inline-block;width:14px;height:14px;border:1px solid #666;border-radius:3px;vertical-align:middle;margin-right:4px}
+canvas{width:100%;border-radius:8px;touch-action:manipulation}
+small,.help{color:#555}
+input[type=range]{width:100%;padding:0}
 </style>
 </head>
 <body>
-<h1>Mon vrac Lego</h1>
-<label class="big">📷 Photographier une pièce
-<input id="photo" type="file" accept="image/*" capture="environment" hidden></label>
-<p id="status"></p>
-<div id="results"></div>
-<h2>Inventaire (<span id="total">0</span>)</h2>
-<div id="inventory"></div>
-<p><small>Reconnaissance : Brickognize. Inventaire enregistré sur ce téléphone uniquement.</small></p>
+<h1>BrickLab</h1>
+<nav>
+<button data-tab="scan">Scanner</button>
+<button data-tab="inv">Inventaire (<span id="total">0</span>)</button>
+<button data-tab="ideas">Constructions</button>
+</nav>
+
+<section id="scan">
+<p class="help">Étale les pièces sur un fond uni (feuille blanche, ou de couleur pour les pièces blanches), <b>sans qu'elles se touchent</b>, et photographie bien à plat, sans ombres. 20 à 30 pièces par photo.</p>
+<label class="main">📷 Prendre une photo<input id="camera" type="file" accept="image/*" capture="environment" hidden></label>
+<label class="main">🖼️ Choisir dans la galerie<input id="gallery" type="file" accept="image/*" hidden></label>
+<div id="prep" hidden>
+<canvas id="preview"></canvas>
+<label>Sensibilité de détection<input id="sens" type="range" min="15" max="110" value="80"></label>
+<p class="help">Touche un cadre pour l'ignorer.</p>
+<button class="main" id="analyse">Identifier</button>
+</div>
+<p id="status" role="status"></p>
+<div id="review"></div>
+<button class="main" id="addAll" hidden>Ajouter à l'inventaire</button>
+</section>
+
+<section id="inv">
+<div id="list"></div>
+<button class="main" id="csv">Exporter pour Rebrickable (CSV)</button>
+<button class="main" id="backup">Sauvegarder l'inventaire</button>
+<label class="main">Restaurer une sauvegarde<input id="restore" type="file" accept=".json,application/json" hidden></label>
+<p><small>L'inventaire est enregistré sur ce téléphone uniquement. Fais une sauvegarde de temps en temps.</small></p>
+</section>
+
+<section id="ideas">
+<p class="help">BrickLab cherche des sets LEGO officiels proches de ton inventaire. Il faut une clé gratuite : crée un compte sur <a href="https://rebrickable.com" target="_blank" rel="noopener">rebrickable.com</a>, puis Settings → API → Generate Key.</p>
+<input id="key" type="password" placeholder="Clé API Rebrickable" style="width:100%">
+<label>Taille maximale du set <select id="max"><option>60</option><option selected>150</option><option>300</option><option>600</option></select> pièces</label>
+<p><label><input id="anyColor" type="checkbox" checked> Accepter d'autres couleurs</label></p>
+<button class="main" id="search">Chercher des constructions</button>
+<p id="searchStatus" role="status"></p>
+<div id="sets"></div>
+</section>
+
+<p><small>Reconnaissance : Brickognize. Catalogue : Rebrickable. Non affilié au groupe LEGO.</small></p>
+
 <script>
 const $ = id => document.getElementById(id);
-let inv = {};
-try { inv = JSON.parse(localStorage.getItem('vrac') || '{}'); } catch (e) {}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// [identifiant Rebrickable, nom, RVB]
+const COLORS = [[0,'Noir','1b2a34'],[15,'Blanc','f4f4f4'],[71,'Gris clair','a0a5a9'],[72,'Gris foncé','646767'],[4,'Rouge','c91a09'],[320,'Rouge foncé','720e0f'],[25,'Orange','fe8a18'],[191,'Orange clair','f8bb3d'],[14,'Jaune','f2cd37'],[226,'Jaune clair','fff03a'],[19,'Beige','e4cd9e'],[28,'Beige foncé','958a73'],[84,'Caramel','aa7d55'],[70,'Brun','582a12'],[27,'Vert citron','bbe90b'],[10,'Vert clair','4b9f4a'],[2,'Vert','237841'],[288,'Vert foncé','184632'],[378,'Vert sable','a0bcac'],[1,'Bleu','0055bf'],[272,'Bleu foncé','0a3463'],[73,'Bleu moyen','5a93db'],[322,'Azur','36aebf'],[321,'Azur foncé','078bc9'],[379,'Bleu sable','6074a1'],[85,'Violet foncé','3f3691'],[5,'Rose foncé','c870a0'],[29,'Rose vif','e4adc8'],[47,'Transparent','fcfcfc'],[36,'Rouge transparent','c91a09']];
+const color = id => COLORS.find(c => c[0] === +id) || [id, 'Couleur ' + id, 'ffffff'];
+const rgb = h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
 
-function save() {
-  try { localStorage.setItem('vrac', JSON.stringify(inv)); }
-  catch (e) { $('status').textContent = "Impossible d'enregistrer sur ce téléphone."; }
-  draw();
+function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } }
+function store(k, v) {
+  try { localStorage.setItem(k, JSON.stringify(v)); return true; }
+  catch (e) { alert("Impossible d'enregistrer sur ce téléphone."); return false; }
+}
+let inv = load('bricklab', {});
+
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
 }
 
-function row(part, text, buttons) {
-  const el = document.createElement('div'); el.className = 'row';
-  const img = document.createElement('img'); img.src = part.img || ''; img.alt = '';
-  const info = document.createElement('div'); info.textContent = part.name;
-  const sub = document.createElement('small'); sub.textContent = ' ' + text; info.append(sub);
-  el.append(img, info);
-  for (const [label, action] of buttons) {
-    const b = document.createElement('button'); b.textContent = label; b.onclick = action; el.append(b);
-  }
-  return el;
+function tab(name) {
+  document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === name));
+  document.querySelectorAll('nav button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === name));
 }
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => tab(b.dataset.tab));
 
-function add(part, n) {
-  const item = inv[part.id] || { ...part, qty: 0 };
-  item.qty += n;
-  if (item.qty <= 0) delete inv[part.id]; else inv[part.id] = item;
-  save();
-}
+/* ---------- Détection des pièces ---------- */
+let photo, boxes = [], found = [];
 
-function draw() {
-  const items = Object.values(inv);
-  $('total').textContent = items.reduce((s, i) => s + i.qty, 0);
-  $('inventory').replaceChildren(...items.map(i =>
-    row(i, `n° ${i.id} × ${i.qty}`, [['−', () => add(i, -1)], ['+1', () => add(i, 1)]])));
-}
-
-async function shrink(file) {
-  const bmp = await createImageBitmap(file);
-  const k = Math.min(1, 1024 / Math.max(bmp.width, bmp.height));
-  const c = document.createElement('canvas');
-  c.width = bmp.width * k; c.height = bmp.height * k;
-  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-  return new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.9));
-}
-
-$('photo').onchange = async e => {
+async function openPhoto(e) {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  $('results').replaceChildren();
-  $('status').textContent = 'Analyse…';
-  try {
-    const form = new FormData();
-    form.append('query_image', await shrink(file), 'piece.jpg');
-    const res = await fetch('https://api.brickognize.com/predict/parts/', { method: 'POST', body: form });
-    if (!res.ok) throw new Error('erreur ' + res.status);
-    const items = ((await res.json()).items || []).slice(0, 3);
-    $('status').textContent = items.length ? 'Laquelle est la bonne ?' : 'Rien reconnu, réessaie sur un fond uni.';
-    $('results').replaceChildren(...items.map(it => {
-      const part = { id: it.id, name: it.name, img: it.img_url };
-      return row(part, `n° ${it.id} · ${Math.round(it.score * 100)} %`, [['✓', () => {
-        add(part, 1);
-        $('results').replaceChildren();
-        $('status').textContent = 'Ajoutée. Pièce suivante !';
-      }]]);
-    }));
-  } catch (err) {
-    $('status').textContent = 'Échec : ' + err.message;
+  if (found.length && !confirm('Abandonner les résultats non ajoutés ?')) return;
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+  photo = el('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
+  photo.getContext('2d').drawImage(bmp, 0, 0, photo.width, photo.height);
+  found = []; $('review').replaceChildren(); $('addAll').hidden = true;
+  $('prep').hidden = false;
+  detect();
+}
+$('camera').onchange = $('gallery').onchange = openPhoto;
+$('sens').onchange = () => photo && detect();
+
+const median = a => a.sort((x, y) => x - y)[a.length >> 1];
+
+function detect() {
+  const k = Math.min(1, 800 / Math.max(photo.width, photo.height));
+  const w = Math.round(photo.width * k), h = Math.round(photo.height * k);
+  const small = el('canvas', { width: w, height: h });
+  const ctx = small.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(photo, 0, 0, w, h);
+  const px = ctx.getImageData(0, 0, w, h).data;
+
+  // Fond estimé par zones, pour encaisser un éclairage inégal
+  const N = 6, grid = [];
+  for (let gy = 0; gy < N; gy++) for (let gx = 0; gx < N; gx++) {
+    const ch = [[], [], []];
+    for (let y = Math.floor(gy * h / N); y < (gy + 1) * h / N; y += 3)
+      for (let x = Math.floor(gx * w / N); x < (gx + 1) * w / N; x += 3)
+        for (let c = 0; c < 3; c++) ch[c].push(px[(Math.floor(y) * w + Math.floor(x)) * 4 + c]);
+    grid.push(ch.map(median));
   }
+  const bgAt = (x, y) => {
+    const fx = Math.max(0, Math.min(N - 1, x * N / w - .5)), fy = Math.max(0, Math.min(N - 1, y * N / h - .5));
+    const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(N - 1, x0 + 1), y1 = Math.min(N - 1, y0 + 1);
+    return [0, 1, 2].map(c =>
+      (grid[y0 * N + x0][c] * (1 - fx + x0) + grid[y0 * N + x1][c] * (fx - x0)) * (1 - fy + y0) +
+      (grid[y1 * N + x0][c] * (1 - fx + x0) + grid[y1 * N + x1][c] * (fx - x0)) * (fy - y0));
+  };
+
+  const limit = 125 - +$('sens').value;
+  const mask = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4, b = bgAt(x, y);
+    if (Math.hypot(px[i] - b[0], px[i + 1] - b[1], px[i + 2] - b[2]) > limit) mask[y * w + x] = 1;
+  }
+  // Épaissit de 2 px pour recoller les reflets d'une même pièce
+  const fat = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (mask[y * w + x])
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+      const X = x + dx, Y = y + dy;
+      if (X >= 0 && Y >= 0 && X < w && Y < h) fat[Y * w + X] = 1;
+    }
+
+  boxes = [];
+  const seen = new Uint8Array(w * h), overall = [0, 1, 2].map(c => median(grid.map(g => g[c])));
+  for (let s = 0; s < w * h; s++) {
+    if (!fat[s] || seen[s]) continue;
+    const stack = [s], ch = [[], [], []];
+    let x0 = w, y0 = h, x1 = 0, y1 = 0, area = 0;
+    seen[s] = 1;
+    while (stack.length) {
+      const p = stack.pop(), x = p % w, y = (p - x) / w;
+      if (mask[p]) {
+        area++;
+        for (let c = 0; c < 3; c++) ch[c].push(px[p * 4 + c]);
+        x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+      }
+      for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w])
+        if (q >= 0 && q < w * h && fat[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
+    }
+    if (area < w * h * .0004 || area > w * h * .4) continue;
+    boxes.push({ x: x0 / k, y: y0 / k, w: (x1 - x0 + 1) / k, h: (y1 - y0 + 1) / k, on: true, color: guessColor(ch.map(median), overall) });
+  }
+  boxes.sort((a, b) => a.y - b.y || a.x - b.x);
+  drawBoxes();
+}
+
+// Corrige la teinte de l'éclairage à partir du fond, puis prend la couleur la plus proche
+function guessColor(c, bg) {
+  const lum = (bg[0] + bg[1] + bg[2]) / 3;
+  const target = lum > 130 ? 235 : lum;
+  const v = c.map((x, i) => Math.min(255, x * target / Math.max(1, bg[i])));
+  let best = 0, dist = Infinity;
+  for (const [id, , hex] of COLORS) {
+    if (id === 47 || id === 36) continue;
+    const t = rgb(hex), m = (v[0] + t[0]) / 2, [r, g, b] = [v[0] - t[0], v[1] - t[1], v[2] - t[2]];
+    const d = (2 + m / 256) * r * r + 4 * g * g + (2 + (255 - m) / 256) * b * b;
+    if (d < dist) { dist = d; best = id; }
+  }
+  return best;
+}
+
+function drawBoxes() {
+  const c = $('preview');
+  c.width = photo.width; c.height = photo.height;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(photo, 0, 0);
+  ctx.lineWidth = Math.max(3, photo.width / 200);
+  for (const b of boxes) {
+    ctx.strokeStyle = b.on ? '#e6007e' : '#999';
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+  }
+  const n = boxes.filter(b => b.on).length;
+  $('status').textContent = n + ' pièce(s) détectée(s).';
+  $('analyse').disabled = !n;
+}
+
+$('preview').onclick = e => {
+  const r = e.target.getBoundingClientRect();
+  const x = (e.clientX - r.left) * photo.width / r.width, y = (e.clientY - r.top) * photo.height / r.height;
+  const hit = boxes.filter(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h).sort((a, b) => a.w * a.h - b.w * b.h)[0];
+  if (hit) { hit.on = !hit.on; drawBoxes(); }
 };
-draw();
+
+/* ---------- Identification ---------- */
+function crop(b) {
+  const pad = Math.max(b.w, b.h) * .12;
+  const x = Math.max(0, b.x - pad), y = Math.max(0, b.y - pad);
+  const w = Math.min(photo.width - x, b.w + 2 * pad), h = Math.min(photo.height - y, b.h + 2 * pad);
+  const c = el('canvas', { width: Math.round(w), height: Math.round(h) });
+  c.getContext('2d').drawImage(photo, x, y, w, h, 0, 0, c.width, c.height);
+  return c;
+}
+
+async function identify(canvas) {
+  const blob = await new Promise(ok => canvas.toBlob(ok, 'image/jpeg', .92));
+  for (let t = 0; ; t++) {
+    const form = new FormData();
+    form.append('query_image', blob, 'piece.jpg');
+    const res = await fetch('https://api.brickognize.com/predict/parts/', { method: 'POST', body: form });
+    if (res.ok) return ((await res.json()).items || []).slice(0, 5);
+    if (res.status !== 429 || t > 2) throw new Error('erreur ' + res.status);
+    await sleep(2000);
+  }
+}
+
+function colorSelect(value, onchange) {
+  const s = el('select', { ariaLabel: 'Couleur' }, ...COLORS.map(([id, name]) => el('option', { value: id }, name)));
+  s.value = value;
+  s.onchange = () => onchange(+s.value);
+  return s;
+}
+
+function reviewCard(f) {
+  const img = el('img', { src: f.crop, alt: 'Ta pièce' });
+  const ref = el('img', { src: f.items[f.pick]?.img_url || '', alt: 'Proposition' });
+  const body = el('div');
+  if (f.items.length) {
+    const s = el('select', { ariaLabel: 'Pièce' },
+      ...f.items.map((it, i) => el('option', { value: i }, `${Math.round(it.score * 100)} % · ${it.name} (${it.id})`)),
+      el('option', { value: -1 }, 'Ignorer cette pièce'));
+    s.value = f.pick;
+    s.onchange = () => { f.pick = +s.value; ref.src = f.items[f.pick]?.img_url || ''; };
+    body.append(s, colorSelect(f.color, v => f.color = v));
+  } else body.append(f.error || 'Non reconnue');
+  return el('div', { className: 'card' }, img, ref, body);
+}
+
+$('analyse').onclick = async () => {
+  const todo = boxes.filter(b => b.on), buttons = [$('analyse'), $('camera'), $('gallery'), $('sens')];
+  buttons.forEach(b => b.disabled = true);
+  $('review').replaceChildren(); found = [];
+  let failures = 0;
+  for (let i = 0; i < todo.length; i++) {
+    $('status').textContent = `Identification ${i + 1} / ${todo.length}…`;
+    const c = crop(todo[i]);
+    const f = { crop: c.toDataURL('image/jpeg', .7), color: todo[i].color, items: [], pick: 0 };
+    try { f.items = await identify(c); failures = 0; }
+    catch (err) { f.error = 'Échec : ' + err.message; failures++; }
+    found.push(f);
+    $('review').append(reviewCard(f));
+    if (failures >= 3) break;
+    await sleep(350);
+  }
+  buttons.forEach(b => b.disabled = false);
+  $('status').textContent = failures >= 3 ? 'Arrêt après 3 échecs. Vérifie la connexion.' : 'Vérifie les pièces et les couleurs, puis ajoute.';
+  $('addAll').hidden = !found.some(f => f.items.length);
+};
+
+function add(part, colorId, n) {
+  const key = part.id + '|' + colorId;
+  const item = inv[key] || { id: part.id, name: part.name, img: part.img, color: colorId, qty: 0 };
+  item.qty += n;
+  if (item.qty <= 0) delete inv[key]; else inv[key] = item;
+}
+
+$('addAll').onclick = () => {
+  let n = 0;
+  for (const f of found) {
+    const it = f.items[f.pick];
+    if (it) { add({ id: it.id, name: it.name, img: it.img_url }, f.color, 1); n++; }
+  }
+  if (!save()) return;
+  found = []; boxes = []; $('review').replaceChildren(); $('addAll').hidden = true; $('prep').hidden = true;
+  $('status').textContent = n + ' pièce(s) ajoutée(s). Photo suivante !';
+};
+
+/* ---------- Inventaire ---------- */
+function save() { const ok = store('bricklab', inv); drawInventory(); return ok; }
+
+function drawInventory() {
+  const items = Object.values(inv);
+  $('total').textContent = items.reduce((s, i) => s + i.qty, 0);
+  $('list').replaceChildren(...items.sort((a, b) => a.name.localeCompare(b.name)).map(i => {
+    const sw = el('span', { className: 'sw' }); sw.style.background = '#' + color(i.color)[2];
+    const btn = (label, n) => el('button', { onclick: () => { add(i, i.color, n); save(); } }, label);
+    const recolor = colorSelect(i.color, v => { delete inv[i.id + '|' + i.color]; add(i, v, i.qty); save(); });
+    return el('div', { className: 'card' }, el('img', { src: i.img || '', alt: '', loading: 'lazy' }),
+      el('div', {}, i.name, el('br'), el('small', {}, sw, `n° ${i.id} × ${i.qty}`), recolor), btn('−', -1), btn('+', 1));
+  }));
+  if (!items.length) $('list').append(el('p', {}, 'Inventaire vide. Commence par scanner des pièces.'));
+}
+
+function download(name, text, type) {
+  const a = el('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+$('csv').onclick = () => download('bricklab.csv',
+  'Part,Color,Quantity\n' + Object.values(inv).map(i => `${rbCache[i.id] || i.id},${i.color},${i.qty}`).join('\n'), 'text/csv');
+$('backup').onclick = () => download('bricklab-sauvegarde.json', JSON.stringify(inv), 'application/json');
+$('restore').onchange = async e => {
+  try {
+    const data = JSON.parse(await e.target.files[0].text());
+    if (!Object.values(data).every(i => i.id && i.name && i.qty > 0 && Number.isInteger(i.color))) throw 0;
+    if (confirm("Remplacer l'inventaire actuel ?")) { inv = data; save(); }
+  } catch (err) { alert('Fichier de sauvegarde non valide.'); }
+  e.target.value = '';
+};
+
+/* ---------- Constructions ---------- */
+let rbCache = load('bricklab-rb', {}); // numéro Brickognize -> numéro Rebrickable
+let lastCall = 0;
+
+async function rb(path, params = {}) {
+  const url = new URL(path.startsWith('http') ? path : 'https://rebrickable.com/api/v3/lego/' + path);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  url.searchParams.set('key', $('key').value.trim());
+  for (let t = 0; ; t++) {
+    await sleep(Math.max(0, lastCall + 1100 - Date.now()));
+    lastCall = Date.now();
+    const res = await fetch(url);
+    if (res.ok) return res.json();
+    if (res.status === 404) return { results: [] };
+    if (res.status === 429 && t < 3) { await sleep(10000); continue; }
+    throw new Error(res.status === 401 || res.status === 403 ? 'clé Rebrickable refusée' : 'erreur Rebrickable ' + res.status);
+  }
+}
+
+async function all(path) {
+  let page = await rb(path, { page_size: 1000 }), out = page.results;
+  while (page.next) { page = await rb(page.next); out = out.concat(page.results); }
+  return out;
+}
+
+async function mapParts(ids, say) {
+  const unknown = ids.filter(id => !rbCache[id]);
+  for (let i = 0; i < unknown.length; i++) {
+    say(`Correspondance des pièces ${i + 1} / ${unknown.length}…`);
+    const id = unknown[i];
+    let r = (await rb('parts/', { bricklink_id: id })).results;
+    rbCache[id] = r.find(p => p.part_num === id)?.part_num || r[0]?.part_num || id;
+    store('bricklab-rb', rbCache);
+  }
+}
+
+// Compare un set à l'inventaire : exacte d'abord, puis autre couleur si accepté
+function compare(parts, anyColor) {
+  const exact = {}, byPart = {};
+  for (const i of Object.values(inv)) {
+    const p = rbCache[i.id] || i.id;
+    exact[p + '|' + i.color] = (exact[p + '|' + i.color] || 0) + i.qty;
+    byPart[p] = (byPart[p] || 0) + i.qty;
+  }
+  let total = 0, have = 0;
+  const rest = [];
+  for (const line of parts.filter(l => !l.is_spare)) {
+    const p = line.part.part_num, k = p + '|' + line.color.id;
+    const n = Math.min(line.quantity, exact[k] || 0);
+    if (n) { exact[k] -= n; byPart[p] -= n; }
+    total += line.quantity; have += n;
+    if (n < line.quantity) rest.push({ p, name: line.part.name, color: line.color.name, qty: line.quantity - n });
+  }
+  const missing = [];
+  for (const m of rest) {
+    const n = anyColor ? Math.min(m.qty, byPart[m.p] || 0) : 0;
+    if (n) { byPart[m.p] -= n; have += n; }
+    if (m.qty > n) missing.push({ ...m, qty: m.qty - n });
+  }
+  return { total, have, ratio: total ? have / total : 0, missing };
+}
+
+function setCard({ set, res }) {
+  const num = set.set_num.replace(/-1$/, '');
+  const link = (href, text) => el('a', { href, target: '_blank', rel: 'noopener' }, text);
+  const details = el('details', {}, el('summary', {}, `${res.total - res.have} pièce(s) manquante(s)`),
+    el('ul', {}, ...res.missing.map(m => el('li', {}, `${m.qty} × ${m.name} (${m.color}, n° ${m.p})`))));
+  return el('div', { className: 'card' }, el('img', { src: set.set_img_url || '', alt: '', loading: 'lazy' }),
+    el('div', {}, el('b', {}, `${Math.floor(res.ratio * 100)} % · ${set.name}`), el('br'),
+      el('small', {}, `Set ${num} · ${set.year} · ${res.total} pièces`), el('br'),
+      link(`https://www.lego.com/fr-fr/service/building-instructions/${encodeURIComponent(num)}`, 'Notice LEGO'), ' · ',
+      link(`https://rebrickable.com/sets/${encodeURIComponent(set.set_num)}/`, 'Fiche du set'), details));
+}
+
+$('search').onclick = async () => {
+  const say = t => $('searchStatus').textContent = t;
+  const items = Object.values(inv);
+  if (!$('key').value.trim()) return say('Colle ta clé Rebrickable ci-dessus.');
+  if (!items.length) return say('Ton inventaire est vide.');
+  store('bricklab-key', $('key').value.trim());
+  $('search').disabled = true; $('sets').replaceChildren();
+  try {
+    await mapParts([...new Set(items.map(i => i.id))], say);
+    // Échantillon réparti sur l'inventaire : les sets qui reviennent souvent sont les candidats
+    const step = Math.max(1, items.length / 30), sample = [];
+    for (let i = 0; i < items.length && sample.length < 30; i += step) sample.push(items[Math.floor(i)]);
+    const max = +$('max').value, cand = {};
+    for (let i = 0; i < sample.length; i++) {
+      say(`Recherche des sets ${i + 1} / ${sample.length}…`);
+      const s = sample[i];
+      const r = await rb(`parts/${encodeURIComponent(rbCache[s.id])}/colors/${s.color}/sets/`, { page_size: 1000 });
+      for (const set of r.results) if (set.num_parts >= 15 && set.num_parts <= max)
+        (cand[set.set_num] ||= { set, hits: 0 }).hits++;
+    }
+    const best = Object.values(cand).sort((a, b) => b.hits / Math.sqrt(b.set.num_parts) - a.hits / Math.sqrt(a.set.num_parts)).slice(0, 40);
+    const results = [];
+    for (let i = 0; i < best.length; i++) {
+      say(`Comparaison ${i + 1} / ${best.length}…`);
+      const res = compare(await all(`sets/${encodeURIComponent(best[i].set.set_num)}/parts/`), $('anyColor').checked);
+      if (res.total) results.push({ set: best[i].set, res });
+      results.sort((a, b) => b.res.ratio - a.res.ratio);
+      $('sets').replaceChildren(...results.slice(0, 20).map(setCard));
+    }
+    say(results.length ? 'Terminé.' : 'Aucun set trouvé. Scanne plus de pièces ou augmente la taille.');
+  } catch (err) { say('Échec : ' + err.message); }
+  $('search').disabled = false;
+};
+
+$('key').value = load('bricklab-key', '');
+drawInventory();
+tab('scan');
 </script>
 </body>
 </html>
