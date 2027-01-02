@@ -20,6 +20,7 @@ section{display:none}section.on{display:block}
 .card>div{flex:1;min-width:0}
 .card select{width:100%;margin-top:4px;padding:6px}
 .card img.mini{width:40px;height:40px;vertical-align:middle;margin-right:6px}
+.card button.del{margin-top:4px;padding:6px 10px}
 .card.doubt{border:3px solid #fe8a18}
 .sw{display:inline-block;width:14px;height:14px;border:1px solid #666;border-radius:3px;vertical-align:middle;margin-right:4px}
 canvas.draw{touch-action:none;outline:3px dashed #e6007e}
@@ -43,8 +44,10 @@ input[type=range]{width:100%;padding:0}
 <div id="prep" hidden>
 <canvas id="preview"></canvas>
 <label>Sensibilité de détection<input id="sens" type="range" min="15" max="110" value="80"></label>
-<p class="help">Touche un cadre pour l'ignorer. Plusieurs pièces dans un cadre ? Active le dessin et entoure chaque pièce avec le doigt.</p>
+<p class="help">Touche un cadre pour le désactiver ou le réactiver. Plusieurs pièces dans un cadre ? Active le dessin et entoure chaque pièce avec le doigt.</p>
 <button id="drawMode" aria-pressed="false">✏️ Dessiner des cadres</button>
+<button id="delMode" aria-pressed="false">🗑️ Supprimer des cadres</button>
+<p><label><input id="shadows" type="checkbox" checked> Ignorer les ombres</label></p>
 <button class="main" id="analyse">Identifier</button>
 </div>
 <p id="status" role="status"></p>
@@ -124,7 +127,7 @@ async function openPhoto(e) {
   detect();
 }
 $('camera').onchange = $('gallery').onchange = openPhoto;
-$('sens').onchange = () => photo && detect();
+$('sens').onchange = $('shadows').onchange = () => photo && detect();
 
 const median = a => a.sort((x, y) => x - y)[a.length >> 1];
 
@@ -158,6 +161,39 @@ function detect() {
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = (y * w + x) * 4, b = bgAt(x, y);
     if (Math.hypot(px[i] - b[0], px[i + 1] - b[1], px[i + 2] - b[2]) > limit) mask[y * w + x] = 1;
+  }
+  // Une ombre a la teinte du fond, en plus sombre, avec un bord progressif : on la gagne
+  // de proche en proche depuis le fond. Le bord net d'une pièce arrête la progression.
+  if ($('shadows').checked) {
+    const shade = p => {
+      const i = p * 4, b = bgAt(p % w, Math.floor(p / w));
+      const k = (px[i] + px[i + 1] + px[i + 2]) / Math.max(1, b[0] + b[1] + b[2]);
+      return k > .45 && k < 1.05 && Math.hypot(px[i] - k * b[0], px[i + 1] - k * b[1], px[i + 2] - k * b[2]) < 22;
+    };
+    const before = mask.slice(), ground = new Uint8Array(w * h), stack = [];
+    for (let p = 0; p < w * h; p++) if (!mask[p]) { ground[p] = 1; stack.push(p); }
+    while (stack.length) {
+      const p = stack.pop(), x = p % w;
+      for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) {
+        if (q < 0 || q >= w * h || ground[q]) continue;
+        const step = Math.abs(px[p * 4] - px[q * 4]) + Math.abs(px[p * 4 + 1] - px[q * 4 + 1]) + Math.abs(px[p * 4 + 2] - px[q * 4 + 2]);
+        if (step < 18 && shade(q)) { ground[q] = 1; mask[q] = 0; stack.push(q); }
+      }
+    }
+    // Garde-fou : une pièce grise ressemble à une ombre. Si le filtre efface
+    // l'essentiel d'une forme, on la laisse telle quelle.
+    const done = new Uint8Array(w * h);
+    for (let s = 0; s < w * h; s++) {
+      if (!before[s] || done[s]) continue;
+      const shape = [s];
+      done[s] = 1;
+      for (let n = 0; n < shape.length; n++) {
+        const p = shape[n], x = p % w;
+        for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w])
+          if (q >= 0 && q < w * h && before[q] && !done[q]) { done[q] = 1; shape.push(q); }
+      }
+      if (shape.filter(p => mask[p]).length < shape.length * .55) for (const p of shape) mask[p] = 1;
+    }
   }
   // Épaissit de 1 px pour recoller les reflets d'une même pièce
   const fat = new Uint8Array(w * h);
@@ -223,7 +259,7 @@ function drawBoxes() {
 }
 
 // Toucher un cadre l'ignore ; en mode dessin, glisser le doigt en crée un
-let drawing = false, from = null;
+let drawing = false, deleting = false, from = null;
 const point = e => {
   const c = $('preview'), r = c.getBoundingClientRect();
   return [Math.max(0, Math.min(photo.width, (e.clientX - r.left) * photo.width / r.width)),
@@ -242,12 +278,16 @@ function colorOf(b) {
   return guessColor((piece[0].length ? piece : all).map(median), overall || bgAt(0, 0));
 }
 
-$('drawMode').onclick = () => {
-  drawing = !drawing;
-  $('preview').classList.toggle('draw', drawing);
-  $('drawMode').setAttribute('aria-pressed', drawing);
-  $('drawMode').textContent = drawing ? '✅ Terminer le dessin' : '✏️ Dessiner des cadres';
-};
+function setMode(draw, del) {
+  drawing = draw; deleting = del;
+  $('preview').classList.toggle('draw', draw);
+  $('drawMode').setAttribute('aria-pressed', draw);
+  $('delMode').setAttribute('aria-pressed', del);
+  $('drawMode').textContent = draw ? '✅ Terminer le dessin' : '✏️ Dessiner des cadres';
+  $('delMode').textContent = del ? '✅ Terminer la suppression' : '🗑️ Supprimer des cadres';
+}
+$('drawMode').onclick = () => setMode(!drawing, false);
+$('delMode').onclick = () => setMode(false, !deleting);
 $('preview').onpointerdown = e => { if (drawing) { from = point(e); e.target.setPointerCapture(e.pointerId); } };
 $('preview').onpointermove = e => {
   if (!from) return;
@@ -270,7 +310,9 @@ $('preview').onclick = e => {
   if (drawing) return;
   const [x, y] = point(e);
   const hit = boxes.filter(b => inside(b, x, y)).sort((a, b) => a.w * a.h - b.w * b.h)[0];
-  if (hit) { hit.on = !hit.on; drawBoxes(); }
+  if (!hit) return;
+  if (deleting) boxes.splice(boxes.indexOf(hit), 1); else hit.on = !hit.on;
+  drawBoxes();
 };
 
 /* ---------- Identification ---------- */
@@ -334,6 +376,10 @@ function reviewCard(f) {
     } }, 'Valider');
     body.append(f.error || 'Non reconnue', num, ok);
   }
+  body.append(el('button', { className: 'del', onclick: () => {
+    found.splice(found.indexOf(f), 1); card.remove(); keep();
+    $('addAll').hidden = !found.some(x => x.items.length);
+  } }, '🗑️ Supprimer'));
   mark();
   show();
   return card;
